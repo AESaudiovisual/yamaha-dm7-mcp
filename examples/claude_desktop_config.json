@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "yamaha-dm7": {
+      "command": "node",
+      "args": ["/absolute/path/to/yamaha-dm7-mcp/dist/index.js"],
+      "env": {
+        "DM7_HOST": "192.168.0.128",
+        "DM7_MODE": "readonly",
+        "DM7_MAX_MODE": "safe",
+        "DM7_FADER_CEILING_DB": "0"
+      }
+    }
+  }
+}

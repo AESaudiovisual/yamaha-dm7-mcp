@@ -1,0 +1,47 @@
+{
+  "name": "yamaha-dm7-mcp",
+  "version": "0.1.0",
+  "description": "MCP server to control and monitor Yamaha DM7 / DM5 mixing consoles over the Yamaha RCP protocol (TCP 49280), with safety modes for live use.",
+  "main": "dist/index.js",
+  "scripts": {
+    "build": "tsc",
+    "test": "npm run build && node --test test/*.test.mjs",
+    "sim": "node dist/simulator.js 49280",
+    "start": "node dist/index.js"
+  },
+  "keywords": [
+    "mcp",
+    "yamaha",
+    "dm7",
+    "dm5",
+    "rcp",
+    "mixer",
+    "audio",
+    "live-sound",
+    "claude"
+  ],
+  "license": "MIT",
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "typescript": "^7.1.2"
+  },
+  "type": "module",
+  "bin": {
+    "yamaha-dm7-mcp": "dist/index.js",
+    "dm7-sim": "dist/simulator.js"
+  },
+  "files": [
+    "dist",
+    "data",
+    "README.md",
+    "LICENSE",
+    "NOTICE.md"
+  ],
+  "engines": {
+    "node": ">=20"
+  }
+}
