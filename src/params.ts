@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -21,7 +21,9 @@ export interface ParamDef {
 const here = dirname(fileURLToPath(import.meta.url));
 const dataDir = join(here, "..", "data");
 
-export const PARAMS: ParamDef[] = JSON.parse(readFileSync(join(dataDir, "dm7-params.json"), "utf8"));
+/** DM7_PARAMS_FILE: optional parameter table discovered on the real console (see dm7_discover_params). */
+export const PARAMS_FILE = process.env.DM7_PARAMS_FILE && existsSync(process.env.DM7_PARAMS_FILE) ? process.env.DM7_PARAMS_FILE : join(dataDir, "dm7-params.json");
+export const PARAMS: ParamDef[] = JSON.parse(readFileSync(PARAMS_FILE, "utf8"));
 /** Meter byte (0-255) to dB, DM7 table. */
 export const METER_TABLE: number[] = JSON.parse(readFileSync(join(dataDir, "dm7-meter-table.json"), "utf8"));
 

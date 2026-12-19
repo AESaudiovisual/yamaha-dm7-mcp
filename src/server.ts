@@ -1,4 +1,4 @@
-import { appendFileSync } from "node:fs";
+import { appendFileSync, writeFileSync } from "node:fs";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { Dm7Client } from "./client.js";
@@ -17,7 +17,7 @@ import {
 } from "./params.js";
 import { NEG_INF, dbToRaw, formatSceneNumber, formatSet, parseChannelList, quoteString, rawToDb } from "./protocol.js";
 
-export const VERSION = "0.1.0";
+export const VERSION = "0.2.0";
 
 interface Op {
   address: string;
@@ -765,6 +765,484 @@ export function createServer(client: Dm7Client, safety: Safety, opts: { logFile?
           out[t] = rows;
         }
         return ok(out);
+      } catch (e) {
+        return fail(e);
+      }
+    },
+  );
+
+  // ================================================================ v0.2 tools
+  const busType = z.enum(["inch", "mix", "mtrx"]).describe("inch=input channel, mix=mix bus, mtrx=matrix");
+  const rawNum = async (address: string, x: number, y: number) => Number((await client.get(address, x, y)).value);
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+  server.registerTool(
+    "dm7_set_filter",
+    {
+      title: "HPF / LPF",
+      description: "Set the high-pass or low-pass filter of input channels, mixes or matrices: on/off, frequency in Hz, slope in dB/oct (HPF 6-24, LPF 6-12).",
+      inputSchema: {
+        type: busType,
+        channels: chList,
+        filter: z.enum(["hpf", "lpf"]),
+        on: z.boolean().optional(),
+        freq_hz: z.number().positive().optional(),
+        slope: z.number().int().optional(),
+        dry_run: dryRun,
+      },
+      annotations: WRITE,
+    },
+    async (a) => {
+      try {
+        const t = a.type as ChannelType;
+        const F = a.filter === "hpf" ? "HPF" : "LPF";
+        const ops: Op[] = [];
+        for (const ch of channels(t, a.channels)) {
+          const label = `${name(t, ch)} ${F}`;
+          if (a.freq_hz !== undefined) ops.push({ address: addr(t, `${F}/Freq`), x: ch - 1, y: 0, value: Math.round(a.freq_hz * 10), label });
+          if (a.slope !== undefined) ops.push({ address: addr(t, `${F}/Slope`), x: ch - 1, y: 0, value: a.slope, label });
+          if (a.on !== undefined) ops.push({ address: addr(t, `${F}/On`), x: ch - 1, y: 0, value: a.on ? 1 : 0, label });
+        }
+        return done(await execute(ops, a.dry_run, "dm7_set_filter"));
+      } catch (e) {
+        return fail(e);
+      }
+    },
+  );
+
+  const eqBands = (t: ChannelType) => (t === "inch" ? 4 : 8);
+
+  server.registerTool(
+    "dm7_get_eq",
+    {
+      title: "Read EQ",
+      description: "Read the parametric EQ of one input channel (4 bands), mix or matrix (8 bands): on, bank, shelving switches and per band frequency (Hz), gain (dB), Q, bypass. Also returns HPF/LPF.",
+      inputSchema: { type: busType, channel: z.number().int() },
+      annotations: READ,
+    },
+    async ({ type, channel }) => {
+      try {
+        const t = type as ChannelType;
+        const [ch] = channels(t, channel);
+        const x = ch - 1;
+        const bands = [];
+        for (let b = 0; b < eqBands(t); b++)
+          bands.push({
+            band: b + 1,
+            freq_hz: (await rawNum(addr(t, "PEQ/Band/Freq"), x, b)) / 10,
+            gain_db: (await rawNum(addr(t, "PEQ/Band/Gain"), x, b)) / 100,
+            q: (await rawNum(addr(t, "PEQ/Band/Q"), x, b)) / 1000,
+            bypass: (await rawNum(addr(t, "PEQ/Band/Bypass"), x, b)) === 1,
+          });
+        return ok({
+          channel: name(t, ch),
+          on: (await rawNum(addr(t, "PEQ/On"), x, 0)) === 1,
+          bank: (await rawNum(addr(t, "PEQ/BankSelect"), x, 0)) === 1 ? "B" : "A",
+          eq_type: (await client.get(addr(t, "PEQ/Type"), x, 0)).value,
+          low_shelf: (await rawNum(addr(t, "PEQ/LowShelving/On"), x, 0)) === 1,
+          high_shelf: (await rawNum(addr(t, "PEQ/HighShelving/On"), x, 0)) === 1,
+          bands,
+          hpf: { on: (await rawNum(addr(t, "HPF/On"), x, 0)) === 1, freq_hz: (await rawNum(addr(t, "HPF/Freq"), x, 0)) / 10, slope: await rawNum(addr(t, "HPF/Slope"), x, 0) },
+          lpf: { on: (await rawNum(addr(t, "LPF/On"), x, 0)) === 1, freq_hz: (await rawNum(addr(t, "LPF/Freq"), x, 0)) / 10, slope: await rawNum(addr(t, "LPF/Slope"), x, 0) },
+        });
+      } catch (e) {
+        return fail(e);
+      }
+    },
+  );
+
+  server.registerTool(
+    "dm7_set_eq",
+    {
+      title: "Set EQ",
+      description:
+        "Set the parametric EQ of input channels (bands 1-4), mixes or matrices (bands 1-8): EQ on/off, bank A/B, low/high shelving switches, and per band frequency (Hz), gain (-18..+18 dB), Q (0.1..16), bypass.",
+      inputSchema: {
+        type: busType,
+        channels: chList,
+        on: z.boolean().optional(),
+        bank: z.enum(["A", "B"]).optional(),
+        low_shelf: z.boolean().optional(),
+        high_shelf: z.boolean().optional(),
+        bands: z
+          .array(
+            z.object({
+              band: z.number().int().min(1).max(8),
+              freq_hz: z.number().positive().optional(),
+              gain_db: z.number().min(-18).max(18).optional(),
+              q: z.number().min(0.1).max(16).optional(),
+              bypass: z.boolean().optional(),
+            }),
+          )
+          .optional(),
+        dry_run: dryRun,
+      },
+      annotations: WRITE,
+    },
+    async (a) => {
+      try {
+        const t = a.type as ChannelType;
+        const ops: Op[] = [];
+        for (const ch of channels(t, a.channels)) {
+          const x = ch - 1;
+          const label = `${name(t, ch)} EQ`;
+          if (a.bank !== undefined) ops.push({ address: addr(t, "PEQ/BankSelect"), x, y: 0, value: a.bank === "B" ? 1 : 0, label });
+          if (a.low_shelf !== undefined) ops.push({ address: addr(t, "PEQ/LowShelving/On"), x, y: 0, value: a.low_shelf ? 1 : 0, label });
+          if (a.high_shelf !== undefined) ops.push({ address: addr(t, "PEQ/HighShelving/On"), x, y: 0, value: a.high_shelf ? 1 : 0, label });
+          for (const b of a.bands ?? []) {
+            if (b.band > eqBands(t)) throw new Error(`${name(t, ch)} has ${eqBands(t)} EQ bands`);
+            const y = b.band - 1;
+            const bl = `${label} band ${b.band}`;
+            if (b.freq_hz !== undefined) ops.push({ address: addr(t, "PEQ/Band/Freq"), x, y, value: Math.round(b.freq_hz * 10), label: bl });
+            if (b.gain_db !== undefined) ops.push({ address: addr(t, "PEQ/Band/Gain"), x, y, value: Math.round(b.gain_db * 100), label: bl });
+            if (b.q !== undefined) ops.push({ address: addr(t, "PEQ/Band/Q"), x, y, value: Math.round(b.q * 1000), label: bl });
+            if (b.bypass !== undefined) ops.push({ address: addr(t, "PEQ/Band/Bypass"), x, y, value: b.bypass ? 1 : 0, label: bl });
+          }
+          if (a.on !== undefined) ops.push({ address: addr(t, "PEQ/On"), x, y: 0, value: a.on ? 1 : 0, label });
+        }
+        return done(await execute(ops, a.dry_run, "dm7_set_eq"));
+      } catch (e) {
+        return fail(e);
+      }
+    },
+  );
+
+  server.registerTool(
+    "dm7_set_pan",
+    {
+      title: "Pan / balance / to stereo",
+      description:
+        "Pan (-63 = L, 0 = C, 63 = R) of input channels and mixes to the stereo bus, or output balance of stereo masters and matrices. For inputs and mixes, to_st switches the send to stereo bus A (st_bus 1) or B (st_bus 2).",
+      inputSchema: {
+        type: z.enum(["inch", "mix", "mtrx", "st"]),
+        channels: chList,
+        pan: z.number().int().min(-63).max(63).optional(),
+        to_st: z.boolean().optional(),
+        st_bus: z.number().int().min(1).max(2).optional(),
+        dry_run: dryRun,
+      },
+      annotations: WRITE,
+    },
+    async (a) => {
+      try {
+        const t = a.type as ChannelType;
+        const toSt = t === "inch" || t === "mix";
+        if (a.to_st !== undefined && !toSt) throw new Error("to_st only applies to input channels and mixes");
+        const ops: Op[] = [];
+        for (const ch of channels(t, a.channels)) {
+          if (a.pan !== undefined) ops.push({ address: addr(t, toSt ? "ToSt/Pan" : "Out/Balance"), x: ch - 1, y: 0, value: a.pan, label: `${name(t, ch)} pan` });
+          if (a.to_st !== undefined) ops.push({ address: addr(t, "ToSt/On"), x: ch - 1, y: (a.st_bus ?? 1) - 1, value: a.to_st ? 1 : 0, label: `${name(t, ch)} to stereo ${a.st_bus ?? 1}` });
+        }
+        return done(await execute(ops, a.dry_run, "dm7_set_pan"));
+      } catch (e) {
+        return fail(e);
+      }
+    },
+  );
+
+  server.registerTool(
+    "dm7_cue",
+    {
+      title: "Cue (PFL/AFL)",
+      description: "Switch the CUE of channels on or off (cue bus a or b).",
+      inputSchema: { type: chType, channels: chList, on: z.boolean(), cue: z.enum(["a", "b"]).optional(), dry_run: dryRun },
+      annotations: WRITE,
+    },
+    async ({ type, channels: list, on, cue, dry_run }) => {
+      try {
+        const t = type as ChannelType;
+        const ops = channels(t, list).map((ch) => ({
+          address: `MIXER:Current/Cue/${CHANNEL_TYPES[t].path}/On`,
+          x: ch - 1,
+          y: cue === "b" ? 1 : 0,
+          value: on ? 1 : 0,
+          label: `${name(t, ch)} cue ${cue ?? "a"}`,
+        }));
+        return done(await execute(ops, dry_run, "dm7_cue"));
+      } catch (e) {
+        return fail(e);
+      }
+    },
+  );
+
+  server.registerTool(
+    "dm7_monitor",
+    {
+      title: "Monitor section",
+      description: "Read the monitor section (no value given) or set monitor on/off, dimmer and level for monitor a or b.",
+      inputSchema: { monitor: z.enum(["a", "b"]).optional(), on: z.boolean().optional(), dimmer: z.boolean().optional(), level_db: dbValue.optional(), dry_run: dryRun },
+      annotations: WRITE,
+    },
+    async (a) => {
+      try {
+        const x = a.monitor === "b" ? 1 : 0;
+        const M = "MIXER:Current/Monitor";
+        if (a.on === undefined && a.dimmer === undefined && a.level_db === undefined) {
+          const out = [];
+          for (const i of [0, 1])
+            out.push({ monitor: i ? "b" : "a", on: (await rawNum(`${M}/On`, i, 0)) === 1, dimmer: (await rawNum(`${M}/DimmerOn`, i, 0)) === 1, level_db: await read(`${M}/Fader/Level`, i, 0) });
+          return ok({ monitors: out });
+        }
+        const ops: Op[] = [];
+        const label = `Monitor ${a.monitor ?? "a"}`;
+        if (a.level_db !== undefined) ops.push({ address: `${M}/Fader/Level`, x, y: 0, value: dbToRaw(a.level_db), label });
+        if (a.dimmer !== undefined) ops.push({ address: `${M}/DimmerOn`, x, y: 0, value: a.dimmer ? 1 : 0, label });
+        if (a.on !== undefined) ops.push({ address: `${M}/On`, x, y: 0, value: a.on ? 1 : 0, label });
+        return done(await execute(ops, a.dry_run, "dm7_monitor"));
+      } catch (e) {
+        return fail(e);
+      }
+    },
+  );
+
+  server.registerTool(
+    "dm7_fade",
+    {
+      title: "Timed fader fade",
+      description:
+        "Move the fader of one or more channels smoothly to a level (dB or \"-inf\") over duration_s seconds (0.2 to 60). The fade is linear in dB and runs from this server; the call returns when it is finished. If the link drops the fade stops where it is.",
+      inputSchema: { type: chType, channels: chList, to_db: dbValue, duration_s: z.number().min(0.2).max(60), dry_run: dryRun },
+      annotations: { ...WRITE, idempotentHint: false },
+    },
+    async ({ type, channels: list, to_db, duration_s, dry_run }) => {
+      try {
+        const t = type as ChannelType;
+        const chs = channels(t, list);
+        const address = addr(t, "Fader/Level");
+        const targetRaw = dbToRaw(to_db);
+        for (const ch of chs) validate({ address, x: ch - 1, y: 0, value: targetRaw, label: name(t, ch) });
+        const FLOOR = -90;
+        const starts: number[] = [];
+        for (const ch of chs) {
+          const cur = await read(address, ch - 1, 0);
+          starts.push(cur === "-inf" ? FLOOR : Number(cur));
+        }
+        const end = targetRaw === NEG_INF ? FLOOR : targetRaw / 100;
+        if (dry_run) return ok({ dry_run: true, channels: chs, from_db: starts, to_db, duration_s });
+        safety.assertWrite("dm7_fade");
+        const t0 = Date.now();
+        let sent = 0;
+        for (;;) {
+          const k = Math.min(1, (Date.now() - t0) / (duration_s * 1000));
+          for (let i = 0; i < chs.length; i++) {
+            const v = k >= 1 ? targetRaw : Math.round((starts[i] + (end - starts[i]) * k) * 100);
+            await client.set(address, chs[i] - 1, 0, v, false);
+            sent++;
+          }
+          if (k >= 1) break;
+          await sleep(40);
+        }
+        audit({ tool: "dm7_fade", type: t, channels: chs, to_db, duration_s, commands: sent });
+        return ok({ faded: chs.map((ch) => name(t, ch)), from_db: starts.map((s) => (s === FLOOR ? "-inf" : s)), to_db, duration_s, commands_sent: sent });
+      } catch (e) {
+        return fail(e);
+      }
+    },
+  );
+
+  server.registerTool(
+    "dm7_find_channels",
+    {
+      title: "Find channels by name",
+      description: "Search channel names (case-insensitive, part of the name) across channel types and return the matches with their ON state and level.",
+      inputSchema: { query: z.string().min(1), types: z.array(chType).optional().describe("Default: all types") },
+      annotations: READ,
+    },
+    async ({ query, types }) => {
+      try {
+        const qy = query.toLowerCase();
+        const out = [];
+        for (const t of (types ?? Object.keys(CHANNEL_TYPES)) as ChannelType[])
+          for (let ch = 1; ch <= CHANNEL_TYPES[t].count; ch++) {
+            const n = String(await read(addr(t, "Label/Name"), ch - 1, 0));
+            if (n.toLowerCase().includes(qy))
+              out.push({ type: t, channel: ch, name: n, on: Number(await read(addr(t, "Fader/On"), ch - 1, 0)) === 1, level_db: await read(addr(t, "Fader/Level"), ch - 1, 0) });
+          }
+        return ok({ count: out.length, matches: out });
+      } catch (e) {
+        return fail(e);
+      }
+    },
+  );
+
+  server.registerTool(
+    "dm7_watch",
+    {
+      title: "Watch the console",
+      description: "Wait for the given number of seconds and return every change the console reported during that time (who touches what, live).",
+      inputSchema: { seconds: z.number().min(1).max(60) },
+      annotations: READ,
+    },
+    async ({ seconds }) => {
+      try {
+        await client.ensureConnected();
+        const from = client.changes.at(-1)?.seq ?? 0;
+        await sleep(seconds * 1000);
+        const list = client.changes
+          .filter((c) => c.seq > from)
+          .map((c) => {
+            if (c.kind === "scene") return { at: c.at, scene: c.address, value: c.value };
+            let value: unknown = c.text ?? c.value;
+            try {
+              value = present(requireParam(c.address), c.value, c.text);
+            } catch {
+              /* unknown parameter */
+            }
+            return { at: c.at, address: c.address, x: (c.x ?? 0) + 1, y: (c.y ?? 0) + 1, value };
+          });
+        return ok({ seconds, count: list.length, last_seq: client.changes.at(-1)?.seq ?? 0, changes: list.slice(-300) });
+      } catch (e) {
+        return fail(e);
+      }
+    },
+  );
+
+  server.registerTool(
+    "dm7_apply_state",
+    {
+      title: "Restore exported state",
+      description:
+        "Restore names, colours, ON and fader levels from a dm7_export_state result. Only values that differ from the console are sent. Use dry_run first to see the differences.",
+      inputSchema: {
+        state: z.record(z.string(), z.any()).describe("Object returned by dm7_export_state"),
+        fields: z.array(z.enum(["name", "color", "on", "level"])).optional().describe("Default: all four"),
+        dry_run: dryRun,
+      },
+      annotations: WRITE,
+    },
+    async ({ state, fields, dry_run }) => {
+      try {
+        const want = new Set(fields ?? ["name", "color", "on", "level"]);
+        const ops: Op[] = [];
+        for (const t of Object.keys(CHANNEL_TYPES) as ChannelType[]) {
+          const rows = (state as Record<string, unknown>)[t];
+          if (!Array.isArray(rows)) continue;
+          for (const row of rows as Record<string, unknown>[]) {
+            const [ch] = channels(t, Number(row.ch));
+            const x = ch - 1;
+            if (want.has("name") && typeof row.name === "string" && row.name !== (await read(addr(t, "Label/Name"), x, 0)))
+              ops.push({ address: addr(t, "Label/Name"), x, y: 0, value: row.name, label: `${name(t, ch)} name` });
+            if (want.has("color") && typeof row.color === "string" && row.color !== (await read(addr(t, "Label/Color"), x, 0)))
+              ops.push({ address: addr(t, "Label/Color"), x, y: 0, value: row.color, label: `${name(t, ch)} colour` });
+            if (want.has("on") && typeof row.on === "boolean" && row.on !== (Number(await read(addr(t, "Fader/On"), x, 0)) === 1))
+              ops.push({ address: addr(t, "Fader/On"), x, y: 0, value: row.on ? 1 : 0, label: `${name(t, ch)} on` });
+            if (want.has("level") && row.level_db !== undefined && row.level_db !== (await read(addr(t, "Fader/Level"), x, 0)))
+              ops.push({ address: addr(t, "Fader/Level"), x, y: 0, value: dbToRaw(row.level_db as number | "-inf"), label: `${name(t, ch)} level` });
+          }
+        }
+        if (!ops.length) return ok({ differences: 0, message: "The console already matches this state" });
+        return done(await execute(ops, dry_run, "dm7_apply_state"));
+      } catch (e) {
+        return fail(e);
+      }
+    },
+  );
+
+  server.registerTool(
+    "dm7_scene_list",
+    {
+      title: "List scenes (experimental)",
+      description: "Ask the console for the name of each whole scene number in a range (at most 100 numbers) and list the ones that exist. Experimental until verified on a console.",
+      inputSchema: { from: z.number().int().min(1).max(499).optional(), to: z.number().int().min(1).max(499).optional(), bank: z.enum(["a", "b"]).optional() },
+      annotations: READ,
+    },
+    async ({ from, to, bank }) => {
+      try {
+        const a = from ?? 1;
+        const b = Math.min(to ?? a + 49, a + 99, 499);
+        const out = [];
+        for (let n = a; n <= b; n++) {
+          try {
+            const r = await client.command(`ssinfot_ex scene_${bank ?? "a"} ${n.toFixed(2)}`, "ssinfot_ex");
+            out.push({ scene: n.toFixed(2), info: r.tokens.slice(4).filter(Boolean) });
+          } catch (e) {
+            if (/No reply|Not connected|lost/.test((e as Error).message)) throw e;
+          }
+        }
+        return ok({ range: [a, b], found: out.length, scenes: out });
+      } catch (e) {
+        return fail(e);
+      }
+    },
+  );
+
+  const READ_ONLY_RAW = /^(get|devinfo|devstatus|prminfo|prmnum|mtrinfo|mtrnum|scninfo|scnnum|sscurrentt?_ex|ssinfot?_ex|ssnum(_ex)?)(\s|$)/;
+
+  server.registerTool(
+    "dm7_raw",
+    {
+      title: "Raw RCP command",
+      description:
+        "Send one raw RCP line and return the console's reply. Query commands (get, devinfo, devstatus, prminfo, prmnum, mtrinfo, scninfo, sscurrentt_ex, ssinfot_ex) work in every mode; anything else needs full mode. For diagnostics and for features this server has no tool for.",
+      inputSchema: { line: z.string().min(1).max(300) },
+      annotations: WRITE,
+    },
+    async ({ line }) => {
+      try {
+        const l = line.trim();
+        if (!/^[\x20-\x7e]+$/.test(l)) throw new Error("Only one line of plain ASCII is allowed");
+        if (!READ_ONLY_RAW.test(l)) safety.assertFull(`raw command "${l.split(" ")[0]}"`);
+        const r = await client.command(l, l.split(/\s+/)[0]);
+        if (!READ_ONLY_RAW.test(l)) audit({ tool: "dm7_raw", sent: l, reply: r.raw });
+        return ok({ sent: l, reply: r.raw });
+      } catch (e) {
+        return fail(e);
+      }
+    },
+  );
+
+  server.registerTool(
+    "dm7_discover_params",
+    {
+      title: "Discover console parameters (experimental)",
+      description:
+        "Ask the console for its own parameter list (prminfo) and compare it with the built-in table: parameters the console has that this server does not know, built-in ones the console lacks, and changed ranges. " +
+        "With save=true and DM7_PARAMS_FILE set, the console's table is saved there and used at the next start.",
+      inputSchema: { save: z.boolean().optional() },
+      annotations: READ,
+    },
+    async ({ save }) => {
+      try {
+        await client.ensureConnected();
+        let count: number | undefined;
+        try {
+          count = Number((await client.command("prmnum", "prmnum")).tokens[2]);
+        } catch (e) {
+          if (/No reply|Not connected|lost/.test((e as Error).message)) throw e;
+        }
+        const max = count !== undefined && Number.isFinite(count) ? Math.min(count, 1000) : 1000;
+        const found: ParamDef[] = [];
+        let misses = 0;
+        for (let i = 0; i < max && misses < 60; i++) {
+          try {
+            const k = (await client.command(`prminfo ${i}`, "prminfo")).tokens;
+            misses = 0;
+            found.push({ index: Number(k[2]), address: k[3], x: Number(k[4]), y: Number(k[5]), min: Number(k[6]), max: Number(k[7]), default: k[8] ?? "", unit: k[9] ?? "", type: k[10] as ParamDef["type"], rw: k[12] ?? "", scale: Number(k[13] ?? 1), kind: "prminfo" });
+          } catch (e) {
+            if (/No reply|Not connected|lost/.test((e as Error).message)) throw e;
+            misses++;
+          }
+        }
+        if (!found.length) return ok({ supported: false, message: "The console did not answer prminfo queries; the built-in table stays in use" });
+        const builtin = new Map(PARAMS.filter((p) => p.kind === "prminfo").map((p) => [p.address, p]));
+        const seen = new Set(found.map((p) => p.address));
+        const added = found.filter((p) => !builtin.has(p.address));
+        const missing = [...builtin.keys()].filter((a) => !seen.has(a));
+        const changed = found
+          .filter((p) => builtin.has(p.address))
+          .filter((p) => {
+            const b = builtin.get(p.address)!;
+            return b.x !== p.x || b.y !== p.y || b.min !== p.min || b.max !== p.max || b.type !== p.type || b.rw !== p.rw || b.scale !== p.scale;
+          })
+          .map((p) => ({ console: p, builtin: builtin.get(p.address) }));
+        let saved: string | undefined;
+        if (save) {
+          const file = process.env.DM7_PARAMS_FILE;
+          if (!file) throw new Error("Set DM7_PARAMS_FILE in the server configuration to save the discovered table");
+          writeFileSync(file, JSON.stringify([...found, ...PARAMS.filter((p) => p.kind !== "prminfo")], null, 0));
+          saved = file;
+        }
+        return ok({ supported: true, reported_count: count, console_params: found.length, builtin_params: builtin.size, added, missing, changed, saved });
       } catch (e) {
         return fail(e);
       }

@@ -58,6 +58,14 @@ export function startSimulator(port = 49280): Promise<Simulator> {
       }
       case "devstatus":
         return send(s, `OK devstatus runmode ${q("normal")}`);
+      case "prmnum":
+        return send(s, `OK prmnum ${Math.max(...[...params.values()].map((p) => p.index)) + 1}`);
+      case "prminfo": {
+        const p = [...params.values()].find((p) => p.index === Number(t[1]));
+        if (!p) return send(s, `ERROR prminfo InvalidArgument`);
+        const def = /^-?\d+$/.test(p.default) ? p.default : q(p.default);
+        return send(s, `OK prminfo ${p.index} ${q(p.address)} ${p.x} ${p.y} ${p.min} ${p.max} ${def} ${q(p.unit)} ${p.type} any ${p.rw} ${p.scale}`);
+      }
       case "get":
       case "set": {
         const [, address, xs, ys, val] = t;

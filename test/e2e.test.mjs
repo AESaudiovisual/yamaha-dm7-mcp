@@ -190,6 +190,57 @@ test("meters (experimental format)", async () => {
   assert.deepEqual(data.meters.map((m) => m.db), [0.8, -7.2, "-inf"]);
 });
 
+test("v0.2: filters, EQ, pan, cue, monitor", async () => {
+  await call("dm7_set_filter", { type: "inch", channels: "1-2", filter: "hpf", on: true, freq_hz: 100, slope: 18 });
+  await call("dm7_set_eq", { type: "inch", channels: 1, on: true, bands: [{ band: 2, freq_hz: 250, gain_db: -3, q: 1.4 }] });
+  const eq = (await call("dm7_get_eq", { type: "inch", channel: 1 })).data;
+  assert.deepEqual(eq.bands[1], { band: 2, freq_hz: 250, gain_db: -3, q: 1.4, bypass: false });
+  assert.deepEqual(eq.hpf, { on: true, freq_hz: 100, slope: 18 });
+  const bad = await call("dm7_set_eq", { type: "inch", channels: 1, bands: [{ band: 6, gain_db: 1 }] });
+  assert.equal(bad.error, true);
+  assert.equal((await call("dm7_set_pan", { type: "inch", channels: 31, pan: -63 })).data.sent, 1);
+  assert.equal((await call("dm7_cue", { type: "inch", channels: 3, on: true })).data.sent, 1);
+  await call("dm7_monitor", { monitor: "a", dimmer: true });
+  assert.equal((await call("dm7_monitor")).data.monitors[0].dimmer, true);
+});
+
+test("v0.2: timed fade ends exactly on target and respects the ceiling", async () => {
+  await call("dm7_set_fader", { type: "inch", channels: 20, db: -30 });
+  const n = sets().length;
+  const r = await call("dm7_fade", { type: "inch", channels: 20, to_db: -10, duration_s: 0.4 });
+  assert.equal(r.error, false);
+  assert.ok(sets().length - n >= 3, "several steps sent");
+  assert.equal((await call("dm7_get_channels", { type: "inch", channels: 20, fields: ["level"] })).data.channels[0].level_db, -10);
+  assert.equal((await call("dm7_fade", { type: "inch", channels: 20, to_db: 6, duration_s: 0.3 })).error, true);
+});
+
+test("v0.2: find, watch, export then restore only the differences", async () => {
+  const f = (await call("dm7_find_channels", { query: "leadv", types: ["inch"] })).data;
+  assert.deepEqual(f.matches.map((m) => m.channel), [5]);
+  const snap = (await call("dm7_export_state", { types: ["dca"] })).data;
+  await call("dm7_set_label", { type: "dca", channel: 3, name: "CHANGED" });
+  await call("dm7_set_on", { type: "dca", channels: 4, on: false });
+  const dry = (await call("dm7_apply_state", { state: snap, dry_run: true })).data;
+  assert.equal(dry.commands.length, 2);
+  assert.equal((await call("dm7_apply_state", { state: snap })).data.sent, 2);
+  assert.equal((await call("dm7_apply_state", { state: snap })).data.differences, 0);
+  setTimeout(() => sim.surfaceSet("MIXER:Current/DCA/Fader/On", 0, 0, 0), 300);
+  const w = (await call("dm7_watch", { seconds: 1 })).data;
+  assert.equal(w.count, 1);
+});
+
+test("v0.2: raw command gating, parameter discovery, scene list", async () => {
+  assert.match((await call("dm7_raw", { line: "devinfo productname" })).data.reply, /DM7/);
+  const r = await call("dm7_raw", { line: "set MIXER:Current/St/Fader/Level 0 0 1000" });
+  assert.equal(r.error, true);
+  assert.ok(!sim.received.includes("set MIXER:Current/St/Fader/Level 0 0 1000"));
+  const d = (await call("dm7_discover_params")).data;
+  assert.equal(d.supported, true);
+  assert.equal(d.console_params, d.builtin_params);
+  assert.equal(d.added.length + d.missing.length + d.changed.length, 0);
+  assert.equal((await call("dm7_scene_list", { from: 1, to: 5 })).data.found, 5);
+});
+
 test("lost connection: write fails and is not replayed later; auto-reconnect", async () => {
   await sim.close();
   await wait(200);

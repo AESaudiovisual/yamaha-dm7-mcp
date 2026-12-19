@@ -4,7 +4,7 @@ An [MCP](https://modelcontextprotocol.io) server that lets Claude (or any MCP cl
 
 It speaks the Yamaha **RCP** (Remote Control Protocol) over TCP port 49280, the same protocol the Bitfocus Companion `yamaha-rcp` module uses. Unlike the console's OSC interface (UDP, write only), RCP gives **feedback**: values can be read, and the console reports every change made on its surface, in StageMix, in DM Editor or by another controller.
 
-> **Status: 0.1, tested against the bundled simulator only.** The protocol details come from the Companion module and Yamaha's RCP documents for other products. See [Field test](#field-test-on-a-real-console) before using it on a show.
+> **Status: 0.2, tested against the bundled simulator only.** The protocol details come from the Companion module and Yamaha's RCP documents for other products. See [Field test](#field-test-on-a-real-console) before using it on a show.
 > Not affiliated with or endorsed by Yamaha Corporation. "Yamaha", "DM7" and "DM5" are trademarks of their owners.
 
 *[Français plus bas](#en-français)*
@@ -30,6 +30,19 @@ It speaks the Yamaha **RCP** (Remote Control Protocol) over TCP port 49280, the 
 | `dm7_list_params` / `dm7_get_param` / `dm7_set_param` | Any of the ~180 known parameters (EQ, filters, monitor, cue, surround...) |
 | `dm7_batch` | A list of raw changes, all validated before the first one is sent |
 | `dm7_export_state` | All names / colours / ON / levels as JSON (backup before a show) |
+| `dm7_apply_state` | Restore an export: only the values that differ are sent |
+| `dm7_set_filter` | HPF / LPF on, frequency, slope |
+| `dm7_get_eq` / `dm7_set_eq` | Parametric EQ: on, bank, shelving, per band frequency / gain / Q / bypass |
+| `dm7_set_pan` | Pan, balance, send to stereo |
+| `dm7_cue` / `dm7_monitor` | Cue switches, monitor on / dimmer / level |
+| `dm7_fade` | Timed fader fade (0.2 to 60 s) |
+| `dm7_find_channels` | Find channels by name |
+| `dm7_watch` | Wait N seconds and report what was touched on the console |
+| `dm7_scene_list` | Scene names in a number range (experimental) |
+| `dm7_discover_params` | Compare the console's own parameter list with the built-in table (experimental) |
+| `dm7_raw` | Raw RCP line: queries in any mode, anything else in full mode only |
+
+Not available through this protocol's parameter table, so not in this server: dynamics (gate / compressor), input patching, +48V / phase, inserts, effects, graphic EQ.
 
 Every write tool accepts `dry_run: true` to show the exact RCP lines without sending anything.
 
@@ -99,6 +112,7 @@ claude mcp add yamaha-dm7 -e DM7_HOST=192.168.0.128 -- node /absolute/path/to/ya
 | `DM7_TIMEOUT_MS` | 2500 | Reply timeout |
 | `DM7_LOG_FILE` | – | Append every write as JSON lines |
 | `DM7_DEBUG` | – | Log every line sent to stderr |
+| `DM7_PARAMS_FILE` | – | Parameter table saved by `dm7_discover_params` (used instead of the built-in one) |
 
 ## Examples
 
@@ -115,7 +129,14 @@ claude mcp add yamaha-dm7 -e DM7_HOST=192.168.0.128 -- node /absolute/path/to/ya
 
 ## Field test on a real console
 
-Not yet verified on hardware. Run once, on a console that is not in a show, and report the results in an issue:
+Not yet verified on hardware. The quickest way is the bundled script, on a console that is not in a show:
+
+```bash
+node scripts/field-test.mjs 192.168.1.128                # read-only
+node scripts/field-test.mjs 192.168.1.128 --write 120    # also writes on ONE spare input channel, then restores it
+```
+
+It writes `field-test-report.json`: attach it to an issue. The manual checklist:
 
 1. `dm7_status`: model, firmware and current scene shown.
 2. `dm7_get_channels` on inputs 1-8 matches the surface.

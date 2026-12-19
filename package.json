@@ -1,6 +1,6 @@
 {
   "name": "yamaha-dm7-mcp",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "MCP server to control and monitor Yamaha DM7 / DM5 mixing consoles over the Yamaha RCP protocol (TCP 49280), with safety modes for live use.",
   "main": "dist/index.js",
   "scripts": {
@@ -36,6 +36,7 @@
   },
   "files": [
     "dist",
+    "scripts",
     "data",
     "README.md",
     "LICENSE",

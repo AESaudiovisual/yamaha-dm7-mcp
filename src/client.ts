@@ -230,7 +230,9 @@ export class Dm7Client extends EventEmitter {
     this.buffer = lines.pop() ?? "";
     for (const raw of lines) {
       const line = raw.replace(/\r$/, "");
-      if (line.trim()) this.handleLine(parseLine(line));
+      if (!line.trim()) continue;
+      this.emit("raw", line);
+      this.handleLine(parseLine(line));
     }
   }
 
