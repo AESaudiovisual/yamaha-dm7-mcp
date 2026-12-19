@@ -24,3 +24,5 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.```
+
+One entry was added by this project: `MIXER:Current/Mtrx/PEQ/Band/Freq` (index 101), missing from the upstream schema and inferred from the matching Mix parameter. To be confirmed on a console with `dm7_discover_params`.

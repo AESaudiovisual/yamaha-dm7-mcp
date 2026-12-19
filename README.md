@@ -136,7 +136,15 @@ node scripts/field-test.mjs 192.168.1.128                # read-only
 node scripts/field-test.mjs 192.168.1.128 --write 120    # also writes on ONE spare input channel, then restores it
 ```
 
-It writes `field-test-report.json`: attach it to an issue. The manual checklist:
+It writes `field-test-report.json`: attach it to an issue.
+
+For the complete test (every tool, through the real MCP server, with visual checks and automatic restore), see **[docs/TEST-TERRAIN.md](docs/TEST-TERRAIN.md)** (French):
+
+```bash
+node scripts/full-test.mjs 192.168.1.128 --write 120 --mix 48 --dca 24
+```
+
+The manual checklist:
 
 1. `dm7_status`: model, firmware and current scene shown.
 2. `dm7_get_channels` on inputs 1-8 matches the surface.

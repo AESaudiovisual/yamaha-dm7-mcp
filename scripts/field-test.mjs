@@ -16,13 +16,14 @@ const wi = args.indexOf("--write");
 const writeCh = wi >= 0 ? Number(args[wi + 1]) : null;
 const doScene = args.includes("--scene");
 const listen = args.includes("--no-listen") ? 0 : 20;
+const port = args.includes("--port") ? Number(args[args.indexOf("--port") + 1]) : 49280;
 if (!host || (wi >= 0 && !(writeCh >= 1 && writeCh <= 120))) {
   console.error("Usage: node scripts/field-test.mjs <console-ip> [--write <spare input channel 1-120>] [--scene] [--no-listen]");
   process.exit(2);
 }
 
 const report = { tool: "yamaha-dm7-mcp field test", at: new Date().toISOString(), host, steps: [], rawLog: [] };
-const client = new Dm7Client({ host, autoReconnect: false, timeoutMs: 3000 });
+const client = new Dm7Client({ host, port, autoReconnect: false, timeoutMs: 3000 });
 client.on("raw", (l) => report.rawLog.length < 600 && report.rawLog.push(`< ${l.length > 400 ? l.slice(0, 400) + "…" : l}`));
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

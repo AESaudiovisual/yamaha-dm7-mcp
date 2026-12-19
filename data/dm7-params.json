@@ -1414,6 +1414,20 @@
 "kind": "prminfo"
 },
 {
+"index": 101,
+"address": "MIXER:Current/Mtrx/PEQ/Band/Freq",
+"x": 12,
+"y": 8,
+"min": 200,
+"max": 200000,
+"default": "200",
+"unit": "",
+"type": "integer",
+"rw": "rw",
+"scale": 10,
+"kind": "prminfo"
+},
+{
 "index": 102,
 "address": "MIXER:Current/Mtrx/PEQ/Band/Gain",
 "x": 12,
